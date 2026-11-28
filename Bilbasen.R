@@ -12,15 +12,14 @@ base_url_start <- "https://www.bilbasen.dk/brugt/bil?fuel=3&includeengroscvr=tru
 sider_der_skal_scrapes <- 1:3
 alle_elbiler_liste <- list()
 
-# RETTET: Starter Chromote i headless-tilstand uden b$view()
+# Starter Chromote i headless-tilstand uden b$view()
 b <- ChromoteSession$new()
-b$Page$navigate(paste0(base_url_start, "1")) # Åbner side 1 som start
+b$Page$navigate(paste0(base_url_start, "1"))
 
 for (i in sider_der_skal_scrapes) {
   url <- paste0(base_url_start, i)
   message("Trin 1: Scraper side ", i, " - ", url)
   
-  # Browseren navigerer nu til den dynamiske 'url'
   b$Page$navigate(url)
   Sys.sleep(5) 
   
@@ -52,7 +51,7 @@ for (i in sider_der_skal_scrapes) {
   Sys.sleep(sample(3:5, 1))
 }
 
-# RETTET: Lukker browseren fra Trin 1 for at frigive RAM på serveren
+# Lukker browseren for at frigive RAM på serveren
 b$close()
 
 # Samler & renser Trin 1 data
@@ -71,173 +70,46 @@ færdig_elbil_data <- rå_data |>
   ) |> 
   select(carid, Titel, Aargang, Registrering, Kilometer, Pris, Raekkevidde_km, Forhandler, Link, scrapedate)
 
-# Bekræft at Trin 1 lykkedes ved at tjekke antallet af rækker
 print(paste("Trin 1 fuldført. Fandt", nrow(færdig_elbil_data), "biler."))
-
-saveRDS(færdig_elbil_data, file = "scrapet_biler_korrekt.rds")
-
-færdig_elbil_data <- readRDS("scrapet_biler_korrekt.rds")
-
-#===============================================================================
-# Trin 2 - Web scraping af detaljer under hver annonce (INKL. FORHANDLER)
-#===============================================================================
-
-# 1. Opretter listen
-dybe_detaljer_liste <- list()
-
-# 2. Starter Chromote browseren
-# RETTET: Fjernet b$Page$navigate(bil_url) og b$view() før loopet
-b <- ChromoteSession$new()
-
-# 3. Kør det sikrede loop fra biler i trin 1
-for (i in 1:nrow(færdig_elbil_data)) {
-  
-  bil_url <- færdig_elbil_data$Link[i]
-  bil_id <- færdig_elbil_data$carid[i]
-  
-  message("Trin 2: Henter dybe specs (", i, "/", nrow(færdig_elbil_data), ") - ID: ", bil_id)
-  
-  # --- TRYCATCH: Undgår at scriptet crasher ved netværksfejl ---
-  fejl_ved_indlæsning <- tryCatch({
-    b$Page$navigate(bil_url)
-    Sys.sleep(4) # Giver Bilbasen tid til at vise tabellen
-    FALSE        # Bliver FALSE, hvis alt går godt
-  }, error = function(e) {
-    message("Fejl/Timeout ved bil ", i, " (ID: ", bil_id, "). Springer over.")
-    TRUE         # Bliver TRUE, hvis netværket/siden fejlede
-  })
-  
-  # Afbryd dette ene loop og gå videre til næste bil ved fejl
-  if (fejl_ved_indlæsning) {
-    next 
-  }
-  
-  # Trækker HTML'en fra siden:
-  html <- b$Runtime$evaluate("document.documentElement.outerHTML")$result$value
-  page <- read_html(html)
-  
-  # --- 1. TRÆK TABELLEN MED SPECS ---
-  tabel_html <- page |> html_element('table[data-e2e="car-facts-table-preview"]')
-  
-  if (!is.na(tabel_html)) {
-    tabel_df <- tabel_html |> html_table()
-    colnames(tabel_df) <- c("Egenskab", "Vaerdi")
-    tabel_bred <- tabel_df |> pivot_wider(names_from = Egenskab, values_from = Vaerdi)
-  } else {
-    tabel_bred <- data.frame() 
-  }
-  
-  # --- 2. TRÆK ANMELDELSER OG FORHANDLER ---
-  stjerner <- page |> html_element('[class*="ratingsNumber"]') |> html_text2()
-  anmeldelser <- page |> html_element('[class*="ratingsComponent-reviews"]') |> html_text2()
-  
-  # NYT: Trækker forhandlernavnet
-  forhandler_navn <- page |> html_element('[data-e2e="vip-section-dealer-info"] h2') |> html_text2()
-  
-  # --- 3. SAML DET HELE ---
-  tabel_bred <- tabel_bred |> mutate(
-    carid = bil_id, 
-    Forhandler = forhandler_navn, 
-    Stjerner = stjerner, 
-    Anmeldelser_tekst = anmeldelser,
-    .before = 1 # Sikrer at disse vigtige ID- og navnekolonner ligger først
-  )
-  
-  # Gemmer bilen på plads nummer 'i' i den eksisterende liste
-  dybe_detaljer_liste[[i]] <- tabel_bred
-  
-  # Anti-bot pause
-  Sys.sleep(sample(3:5, 1)) 
-}
-
-b$close() # Lukker browseren når alt er skrabet
-
-# Samler listen til én dataframe
-trin2_raa <- bind_rows(dybe_detaljer_liste)
-
-# Gem den rå version lokalt med det samme
-saveRDS(trin2_raa, file = "bilbasen_trin2_raa.rds")
-
-# Samler Trin 2 dataene
-dybe_data_samlet <- bind_rows(dybe_detaljer_liste)
-
-# 3. Flet de unikke datasæt og rens tallene
-endeligt_kombineret_datasæt <- færdig_elbil_data |> 
-  left_join(dybe_data_samlet, by = "carid") |> 
-  mutate(
-    # NYT MØNSTER: Trækker kun tal (og evt. komma) ud. F.eks. "77,4" fra "77,4 kWh (netto)"
-    Batterikapacitet_ren = as.numeric(str_replace(str_extract(Batterikapacitet, "\\d+(,\\d+)?"), ",", ".")),
-    
-    Ydelse_ren = as.numeric(str_extract(Ydelse, "\\d+(?=\\s*hk)")),
-    Acceleration_ren = as.numeric(str_replace(str_extract(Acceleration, "\\d+(,\\d+)?"), ",", ".")), # Samme trick anvendt her
-    Antal_anmeldelser = as.numeric(str_extract(Anmeldelser_tekst, "\\d+")),
-    Stjerner_ren = as.numeric(Stjerner)
-  )
-
-# 4. Gemmer det endelige samlet datasæt
-saveRDS(endeligt_kombineret_datasæt, file = "elbiler_samlet_bilbasen.rds")
-write.csv(endeligt_kombineret_datasæt, file = "elbiler_bilbasen.csv", row.names = FALSE, na = "")
 
 #===============================================================================
 # Rensning af Bilbasen data
 #===============================================================================
 
-# --- Indlæser datasæt ---
-df <- read.csv("elbiler_bilbasen.csv", stringsAsFactors = FALSE)
+df <- færdig_elbil_data
 
-# --- Konvertere tomme strenge til ægte NA-værdier ---
+# Konverterer tomme strenge til ægte NA-værdier
 df <- df |> 
   mutate(across(where(is.character), ~na_if(str_trim(.), "")))
 
-# --- Fjerner fuldstændig de tomme kolonner ---
-# Tjekker alle kolonner og sletter dem, hvor alt er NA (som for eksempel Ydelse og Acceleration)
-df <- df |>
-  select(where(~!all(is.na(.))))
-
-# --- Opdeler "Titel" til Mærke og Variant ---
-# Klipper ved første mellemrum. 'extra = "merge"' samler resten af navnet i Variant.
+# Opdeler "Titel" til Mærke og Variant
 df <- df |>
   separate(Titel, into = c("Mærke", "Variant"), sep = " ", extra = "merge", fill = "right") |>
-  mutate(Variant = str_squish(str_replace_all(Variant, "\r\n", " "))) # Fjerner grimme linjeskift
+  mutate(Variant = str_squish(str_replace_all(Variant, "\r\n", " ")))
 
-# --- Opdeler "Registrering" til Måned og År ---
-# Klipper ved skråstregen. 'convert = TRUE' gør automatisk teksten til rigtige tal.
+# Opdeler "Registrering" til Måned og År
 df <- df |>
   separate(Registrering, into = c("Registrering_Måned", "Registrering_År"), sep = "/", convert = TRUE, fill = "right")
 
-# --- Opdeler "Forhandler Lokation" til By og Område ---
-# Klipper ved kommaet for at skille f.eks. "Taastrup" fra "København".
+# Opdeler "Forhandler" til By og Område
 df <- df |>
-  separate(Forhandler.x, into = c("Forhandler_By", "Forhandler_Område"), sep = ",\\s*", extra = "merge", fill = "right")
+  separate(Forhandler, into = c("Forhandler_By", "Forhandler_Område"), sep = ",\\s*", extra = "merge", fill = "right")
 
-# --- Omdøbning og datatyper ---
-df <- df |>
-  rename(
-    Kilometer_kørt = Kilometer,
-    Forhandler = Forhandler.y,
-    Batterikapacitet_kWh = Batterikapacitet_ren,
-    Registrering =  X1..registrering
-  ) |>
+# Omdøbning og datatyper
+df_renset <- df |>
+  rename(Kilometer_kørt = Kilometer) |>
   mutate(
     carid = as.numeric(carid),
     Aargang = as.numeric(Aargang)
   )
 
-# --- Fjerner overflødige kolonner ---
-# Fjerner de kolonner, vi ikke længere har brug for efter vores opdelinger og rensning.
-df_renset <- df |>
-  select(-any_of(c("Kilometertal", "Rækkevidde", "Raekkevidde_km", "Batterikapacitet", "Stjerner", "Produceret")))
-
-# --- Gemmer det rensede datasæt ---
-
-# Gem som RDS (Bevarer alle dine numeriske datatyper perfekt til senere brug i R)
-saveRDS(df_renset, file = "bilbasen_renset.rds")
-
-fdata <- readRDS("bilbasen_renset.rds")
-
-# Gem som CSV-fil
-# row.names = FALSE forhindrer, at R tilføjer en ubrugelig kolonne med rækkenumre.
-# na = "" sørger for, at NA-værdier bliver helt tomme i filen, hvilket SQL automatisk oversætter til NULL.
-write.csv(df_renset, file = "bilbasen_renset.csv", row.names = FALSE, na = "")
+#===============================================================================
+# Forbind til MySQL og gem data
+#===============================================================================
 
 source("connect.R")
+
+DBI::dbWriteTable(con, "Bilbasen_Trin1", df_renset, append = TRUE)
+print(paste("Gemte", nrow(df_renset), "rækker i MySQL den", Sys.Date()))
+
+DBI::dbDisconnect(con)
