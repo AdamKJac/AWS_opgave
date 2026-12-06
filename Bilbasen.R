@@ -8,8 +8,8 @@ library(tidyr)
 # Trin 1 - Web Scraping af annoncer på BilBasen
 #===============================================================================
 
-base_url_start <- "https://www.bilbasen.dk/brugt/bil?fuel=3&includeengroscvr=true&includeleasing=false&page="
-sider_der_skal_scrapes <- 1:8
+base_url_start <- "https://www.bilbasen.dk/brugt/bil/polestar?fuel=3&includeengroscvr=true&includeleasing=false&page="
+sider_der_skal_scrapes <- 1:35
 alle_elbiler_liste <- list()
 
 # Starter Chromote i headless-tilstand uden b$view()
